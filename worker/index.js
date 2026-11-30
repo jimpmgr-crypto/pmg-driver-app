@@ -13,7 +13,7 @@ function collectedConcreteQuote(material, quantity, unit) {
 }
 // END GENERATED PMG_YARD_PRICES:COLLECTED_CONCRETE
 const API_KEY = 'pmg2026driver';
-const WORKER_BUILD_ID = '20261130-office-repair-signing';
+const WORKER_BUILD_ID = '20261130-name-repair-signing';
 const WORKER_RUNTIME_PATCH_ID = '20261021-distinct-trip-pricing-r1';
 const DRIVER_API_CONTRACT = 'pmg-driver-api-v2';
 const HT_BASE = 'https://httms.azurewebsites.net';
@@ -2106,35 +2106,15 @@ function validPlantSignature(strokes) {
     Math.abs(x-stroke[0][0]) >= 12 || Math.abs(y-stroke[0][1]) >= 12));
 }
 
-async function signedPlantRepair(body, request, env) {
+function signedPlantRepair(body) {
   const signOff = body.repairSignOff;
   const verification = cleanMultiline(signOff?.verification,1200);
   const defect = cleanMultiline(signOff?.defect,1200);
-  function fail(message, status) {
-    return {error:corsResponse(JSON.stringify({error:message}),status)};
-  }
   if (signOff?.signer !== 'Tony' || signOff.confirmed !== true || !validPlantSignature(signOff.strokes) ||
       verification.length < 5 || defect.length < 5 || cleanMultiline(body.description || body.workDone,5000).length < 5) {
-    return fail('Enter the defect, work and check, choose your name and sign.',400);
+    return null;
   }
-  const bearer = request.headers.get('Authorization') || '';
-  if (!/^Bearer device\.[a-f0-9-]{36}\.[a-f0-9-]{36}$/.test(bearer)) {
-    return fail('Ask the office to set up this phone before signing.',401);
-  }
-  let response;
-  try {
-    response = await env.REPAIR_DEVICE_BROKER.fetch('https://pmg-fleet-live.jimpmgr.workers.dev/api/repair-devices/status',{
-      method:'POST',headers:{Authorization:bearer},signal:AbortSignal.timeout(5000)
-    });
-  } catch {
-    return fail('Phone authorisation is temporarily unavailable. Retry the original save.',503);
-  }
-  if (response.status === 401) return fail('Ask the office to set up this phone before signing.',401);
-  if (!response.ok) return fail('Phone authorisation is temporarily unavailable. Retry the original save.',503);
-  const device = await response.json();
-  if (device.role !== 'tony' || !device.deviceId) return fail('This phone is assigned to a different app.',401);
-  return {value:{signer:'Tony',method:'authorised_device_drawn_signature',deviceId:device.deviceId,
-    defect,verification,confirmed:true,strokes:signOff.strokes}};
+  return {signer:'Tony',method:'declared_name_drawn_signature',defect,verification,confirmed:true,strokes:signOff.strokes};
 }
 
 async function appendPlantEvent(env, event) {
@@ -4742,9 +4722,10 @@ async function handleDriverRequest(request, env) {
       let repairSignOff;
       if (Object.hasOwn(body,'repairSignOff')) {
         if (category !== 'repair') return corsResponse(JSON.stringify({error:'Signed repairs must use the Repair category.'}),400);
-        const decision = await signedPlantRepair(body,request,env);
-        if (decision.error) return decision.error;
-        repairSignOff = decision.value;
+        repairSignOff = signedPlantRepair(body);
+        if (!repairSignOff) {
+          return corsResponse(JSON.stringify({error:'Enter the defect, work and check, choose your name and sign.'}),400);
+        }
       }
       const state = await loadPlantData(env);
       const asset = state.assets.find(item => item.id === assetId) || {};

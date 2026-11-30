@@ -1114,11 +1114,6 @@
             <label><span class="field-label">What did you check and what was the result?</span>
               <textarea name="repairCheck" maxlength="1200"></textarea>
             </label>
-            <details id="plantRepairOffice">
-              <summary>Office setup for this phone</summary>
-              <label>One-time setup code<input id="plantRepairPairCode" type="password" maxlength="32" autocomplete="off" autocapitalize="off"></label>
-              <button id="plantRepairPair" type="button" class="btn">Authorise this phone</button>
-            </details>
             <label><span class="field-label">Your name</span><select name="repairSigner"><option value="">Select your name</option><option>Tony</option></select></label>
             <label><input type="checkbox" name="repairConfirmed"> I confirm the repair and check recorded here.</label>
             <div><span id="plantRepairSignatureLabel" class="field-label">Sign here with your finger</span>
@@ -1243,7 +1238,7 @@
     const plantRetryScopes = new Set();
     const plantDirtyForms = new Set();
     const plantNewWriteIntents = new Map();
-    const PLANT_BUILD_ID = '20261130-office-repair-signing';
+    const PLANT_BUILD_ID = '20261130-name-repair-signing';
 
     document.addEventListener('DOMContentLoaded', () => {
       [
@@ -1371,15 +1366,9 @@
       }
     }
 
-    const plantRepairDeviceKey = 'pmg-plant-repair-device';
-    const plantRepairBroker = 'https://pmg-fleet-live.jimpmgr.workers.dev';
     let plantRepairStrokes = [];
     let plantRepairPointer = null;
     let plantRepairAssetId = null;
-
-    function plantRepairToken() {
-      return localStorage.getItem(plantRepairDeviceKey);
-    }
 
     function clearPlantRepairSignature() {
       const pad = document.getElementById('plantRepairSignature');
@@ -1394,7 +1383,6 @@
       els.serviceForm.classList.toggle('repair-mode',repair);
       document.getElementById('plantRepairSigning').hidden = !repair;
       document.getElementById('plantDefectField').hidden = !repair;
-      document.getElementById('plantRepairOffice').hidden = Boolean(plantRepairToken());
       document.getElementById('plantServiceSave').textContent = repair ? 'Save repair sign-off' : 'Save service entry';
       document.getElementById('serviceWorkLabel').textContent = repair ? 'What did you repair?' : 'Work done';
       for (const field of ['repairDefect','repairCheck','repairSigner','repairConfirmed','workDone']) {
@@ -1449,27 +1437,6 @@
         clearPlantRepairSignature();
         markChanged();
       });
-      document.getElementById('plantRepairPair').addEventListener('click',async event => {
-        const button = event.currentTarget;
-        const code = document.getElementById('plantRepairPairCode');
-        button.disabled = true;
-        try {
-          const response = await fetch(plantRepairBroker+'/api/repair-devices/pair',{
-            method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
-            body:JSON.stringify({role:'tony',code:code.value})
-          });
-          const device = await response.json();
-          if (!response.ok || device.role !== 'tony' || !device.token) throw new Error(device.error || 'Phone setup failed.');
-          localStorage.setItem(plantRepairDeviceKey,device.token);
-          refreshPlantRepairForm();
-          toast('Phone authorised for Tony.');
-        } catch (error) {
-          toast(error.message);
-        } finally {
-          code.value = '';
-          button.disabled = false;
-        }
-      });
       refreshPlantRepairForm();
     }
 
@@ -1487,7 +1454,7 @@
       if (entry.kind === 'service') return typeof result.event?.id === 'string' && !!result.event.id.trim()
         && result.event.assetId === entry.payload.assetId && result.event.date === entry.payload.date
         && (!entry.payload.repairSignOff ||
-          (result.event.repairSignOff?.method === 'authorised_device_drawn_signature'
+          (['declared_name_drawn_signature','authorised_device_drawn_signature'].includes(result.event.repairSignOff?.method)
             && result.event.repairSignOff.signer === entry.payload.repairSignOff.signer));
       if (entry.kind === 'identity') return plantIdentityAcknowledged(result.asset, entry.payload, decodeURIComponent(entry.path.split('/').pop()));
       return entry.kind === 'asset' && typeof result.asset?.id === 'string' && !!result.asset.id.trim();
@@ -1500,11 +1467,8 @@
       // Recovery sends the captured original even if another tab confirms or replaces
       // its journal slot while this tab is awaiting the pending list.
       const entry = recoveryEntry || await journal.prepare(kind, path, method, payload, !!intentToken, intentToken);
-      const deviceToken = entry.payload.repairSignOff ? plantRepairToken() : '';
       try {
-        const headers = {'Content-Type': 'application/json'};
-        if (deviceToken) headers.Authorization = 'Bearer ' + deviceToken;
-        const result = await api(entry.path, {method: entry.method, headers,
+        const result = await api(entry.path, {method: entry.method, headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({...entry.payload, requestId: entry.requestId})});
         if (!plantWriteReceiptMatches(entry, result)) throw new Error('Save was not confirmed for this request. Use Retry original; do not create another entry.');
         // A lost local receipt must never turn a confirmed server save into a failed save.
@@ -1515,11 +1479,6 @@
       } catch (error) {
         // The transactional server discards writes on these validation responses.
         // Unlike an ambiguous network failure, they can be corrected as a new request.
-        if (error.status === 401 && deviceToken && plantRepairToken() === deviceToken) {
-          localStorage.removeItem(plantRepairDeviceKey);
-          refreshPlantRepairForm();
-          document.getElementById('plantRepairOffice').open = true;
-        }
         if ([400,404,422].includes(error.status)) {
           try { await journal.reject(entry, error.message); } catch {}
         }
@@ -2571,10 +2530,6 @@
       const torqueCheckRequired = serviceTypeNeedsTorque(serviceType);
       const category = categoryForServiceType(serviceType);
       if (category === 'repair') {
-        if (!plantRepairToken()) {
-          document.getElementById('plantRepairOffice').open = true;
-          return toast('Ask the office to set up this phone before signing.');
-        }
         if (plantRepairAssetId !== assetId || !plantRepairStrokes.some(stroke => stroke.length >= 3)) {
           return toast('Sign with your finger for this plant item before saving.');
         }

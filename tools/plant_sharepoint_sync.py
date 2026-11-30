@@ -302,7 +302,9 @@ def build_markdown(event: dict[str, Any], folder: Path, status: str) -> str:
             "## Repair sign-off", "",
             f"Reported defect: {sign_off['defect']}",
             f"Check and result: {sign_off['verification']}",
-            f"Signed by {sign_off['signer']} using the authorised phone.", "",
+            (f"Signed by {sign_off['signer']} using the authorised phone."
+             if sign_off.get("method") == "authorised_device_drawn_signature"
+             else f"Name selected by the signatory: {sign_off['signer']}."), "",
         ]
     if checks:
         lines.extend(["| Item | Status | Note |", "|---|---|---|"])

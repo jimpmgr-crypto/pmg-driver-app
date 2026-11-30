@@ -43,7 +43,7 @@ function fixture() {
   const messages=[],requests=[],events=[],loads=[],busy=[];
   const ctx={state,els,plantDataGeneration:0,plantRecordGeneration:0,plantDirtyForms:new Set(),console,
     localStorage:{setItem(){}},FormData:class {constructor(f){this.form=f}get(name){return this.form.fields[name]?.value||''}has(name){return !!this.get(name)}},
-    plantRepairToken:()=> 'fixture-authorised-device',plantRepairStrokes:[[[120,500],[400,230],[620,490]]],
+    plantRepairStrokes:[[[120,500],[400,230],[620,490]]],
     plantRepairAssetId:'plant-a',structuredClone,clearPlantRepairSignature(){},refreshPlantRepairForm(){},
     api:async(url,opts)=>{requests.push({url,opts});return {}},toast:m=>messages.push(m),setBusy:v=>busy.push(v),renderAll(){},renderAssetList(){},
     loadRecord:async id=>{loads.push(id);state.record=id?{asset:state.assets.find(a=>a.id===id),history:[],filterParts:[]}:null},
