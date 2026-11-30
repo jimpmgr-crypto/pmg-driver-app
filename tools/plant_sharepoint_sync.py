@@ -359,7 +359,7 @@ def write_html_summary(folder: Path, markdown_text: str, event: dict[str, Any]) 
         "pre{white-space:pre-wrap;background:#f9fafb;border:1px solid #e5e7eb;padding:16px}"
         "</style></head><body><pre>"
         + body
-        + "</pre></body></html>\n"
+        + "</pre>" + signature + "</body></html>\n"
     )
     atomic_write_text(folder / "plant-service-summary.html", html_text)
 
