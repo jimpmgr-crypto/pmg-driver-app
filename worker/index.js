@@ -13,7 +13,7 @@ function collectedConcreteQuote(material, quantity, unit) {
 }
 // END GENERATED PMG_YARD_PRICES:COLLECTED_CONCRETE
 const API_KEY = 'pmg2026driver';
-const WORKER_BUILD_ID = '20261124-driver-trip-receipts-r2';
+const WORKER_BUILD_ID = '20261130-office-repair-signing';
 const WORKER_RUNTIME_PATCH_ID = '20261021-distinct-trip-pricing-r1';
 const DRIVER_API_CONTRACT = 'pmg-driver-api-v2';
 const HT_BASE = 'https://httms.azurewebsites.net';
@@ -71,7 +71,7 @@ let haultechAuthCache = null;
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, PUT, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-PMG-Key, X-PMG-Admin-Key',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-PMG-Key, X-PMG-Admin-Key',
 };
 
 function corsResponse(body, status = 200, extra = {}) {
@@ -2086,6 +2086,55 @@ async function openTorqueTasksForVehicle(env, vehicleRef) {
   }
   tasks.sort((a, b) => String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || '')));
   return { state, assets, tasks };
+}
+
+function publicPlantEvent(event) {
+  if (!event.repairSignOff) return event;
+  const {strokes, deviceId, ...signOff} = event.repairSignOff;
+  return {...event,repairSignOff:signOff};
+}
+
+function validPlantSignature(strokes) {
+  if (!Array.isArray(strokes) || !strokes.length || strokes.length > 40) return false;
+  let count = 0;
+  for (const stroke of strokes) {
+    if (!Array.isArray(stroke) || !stroke.length || (count += stroke.length) > 1200) return false;
+    if (stroke.some(point => !Array.isArray(point) || point.length !== 2 ||
+      !point.every(n => Number.isInteger(n) && n >= 0 && n <= 1000))) return false;
+  }
+  return strokes.some(stroke => stroke.length >= 3 && stroke.some(([x,y]) =>
+    Math.abs(x-stroke[0][0]) >= 12 || Math.abs(y-stroke[0][1]) >= 12));
+}
+
+async function signedPlantRepair(body, request, env) {
+  const signOff = body.repairSignOff;
+  const verification = cleanMultiline(signOff?.verification,1200);
+  const defect = cleanMultiline(signOff?.defect,1200);
+  function fail(message, status) {
+    return {error:corsResponse(JSON.stringify({error:message}),status)};
+  }
+  if (signOff?.signer !== 'Tony' || signOff.confirmed !== true || !validPlantSignature(signOff.strokes) ||
+      verification.length < 5 || defect.length < 5 || cleanMultiline(body.description || body.workDone,5000).length < 5) {
+    return fail('Enter the defect, work and check, choose your name and sign.',400);
+  }
+  const bearer = request.headers.get('Authorization') || '';
+  if (!/^Bearer device\.[a-f0-9-]{36}\.[a-f0-9-]{36}$/.test(bearer)) {
+    return fail('Ask the office to set up this phone before signing.',401);
+  }
+  let response;
+  try {
+    response = await env.REPAIR_DEVICE_BROKER.fetch('https://pmg-fleet-live.jimpmgr.workers.dev/api/repair-devices/status',{
+      method:'POST',headers:{Authorization:bearer},signal:AbortSignal.timeout(5000)
+    });
+  } catch {
+    return fail('Phone authorisation is temporarily unavailable. Retry the original save.',503);
+  }
+  if (response.status === 401) return fail('Ask the office to set up this phone before signing.',401);
+  if (!response.ok) return fail('Phone authorisation is temporarily unavailable. Retry the original save.',503);
+  const device = await response.json();
+  if (device.role !== 'tony' || !device.deviceId) return fail('This phone is assigned to a different app.',401);
+  return {value:{signer:'Tony',method:'authorised_device_drawn_signature',deviceId:device.deviceId,
+    defect,verification,confirmed:true,strokes:signOff.strokes}};
 }
 
 async function appendPlantEvent(env, event) {
@@ -4601,7 +4650,7 @@ async function handleDriverRequest(request, env) {
       return corsResponse(JSON.stringify({
         schema: 'pmg-plant-record-v1',
         asset,
-        history: state.historyByAsset[assetId] || [],
+        history: (state.historyByAsset[assetId] || []).map(publicPlantEvent),
         filterParts: state.filterParts[assetId] || [],
         reviewItems: role === 'tony' ? [] : (state.reviewByAsset[assetId] || []),
         sharePointEvidenceRoot: state.sharePointEvidenceRoot,
@@ -4690,8 +4739,16 @@ async function handleDriverRequest(request, env) {
         : ['service', 'repair', 'inspection', 'parts', 'anomaly'].includes(requestedCategory)
         ? requestedCategory
         : categoryFromPlantServiceType(body.serviceType);
+      let repairSignOff;
+      if (Object.hasOwn(body,'repairSignOff')) {
+        if (category !== 'repair') return corsResponse(JSON.stringify({error:'Signed repairs must use the Repair category.'}),400);
+        const decision = await signedPlantRepair(body,request,env);
+        if (decision.error) return decision.error;
+        repairSignOff = decision.value;
+      }
       const state = await loadPlantData(env);
       const asset = state.assets.find(item => item.id === assetId) || {};
+      if (repairSignOff && !asset.id) return notFound();
       const eventAsset = {
         ...asset,
         assetType: body.assetType || asset.assetType,
@@ -4702,7 +4759,7 @@ async function handleDriverRequest(request, env) {
       };
       const eventIsVehicle = isVehicleAsset(eventAsset);
       const eventSuffix = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : Math.random().toString(16).slice(2);
-      const eventId = plantIdFromValue(body.id) || `manual-${Date.now()}-${eventSuffix}`;
+      const eventId = (!repairSignOff && plantIdFromValue(body.id)) || `manual-${Date.now()}-${eventSuffix}`;
       const checklist = safeArray(body.checklist).map(item => ({
         item: cleanText(item?.item, 160),
         status: cleanText(item?.status, 40),
@@ -4730,8 +4787,9 @@ async function handleDriverRequest(request, env) {
         plantNumber: cleanText(body.plantNumber || asset.plantNumber || assetId.replace(/^plant-/, ''), 80),
         date,
         category,
-        sourceName: cleanText(body.sourceName || body.createdBy || 'Tony mechanic app', 120),
-        createdBy: cleanText(body.createdBy || 'Tony', 120),
+        sourceName: repairSignOff ? 'Tony mechanic app' : cleanText(body.sourceName || body.createdBy || 'Tony mechanic app', 120),
+        createdBy: repairSignOff ? 'Tony' : cleanText(body.createdBy || 'Tony', 120),
+        ...(repairSignOff ? {repairSignOff} : {}),
         createdAt: new Date().toISOString(),
         hours,
         mileage,
@@ -4752,7 +4810,7 @@ async function handleDriverRequest(request, env) {
         sharePointWriteState: 'queued_for_sharepoint_evidence',
       };
       await appendPlantEvent(env, event);
-      return corsResponse(JSON.stringify({ ok: true, event }));
+      return corsResponse(JSON.stringify({ ok: true, event:publicPlantEvent(event) }));
     }
 
     // PATCH /plant/service-events/{eventId} — internal correction for a saved mechanic entry.
@@ -4769,6 +4827,9 @@ async function handleDriverRequest(request, env) {
         return corsResponse(JSON.stringify({ error: 'bad_category' }), 400);
       }
       const events = safeArray(await getKvJson(env, PLANT_MANUAL_EVENTS_KEY, []));
+      if (events.some(event => event.id === eventId && event.repairSignOff)) {
+        return corsResponse(JSON.stringify({error:'This signed repair is a permanent record.'}),409);
+      }
       let updatedEvent = null;
       const updatedEvents = events.map(event => {
         if (event.id !== eventId) return event;
@@ -4826,7 +4887,7 @@ async function handleDriverRequest(request, env) {
       return corsResponse(JSON.stringify({
         schema: 'pmg-plant-sharepoint-export-v1',
         sharePointEvidenceRoot: state.sharePointEvidenceRoot,
-        pendingEvents,
+        pendingEvents: hasAdminKey(request,env) ? pendingEvents : pendingEvents.map(publicPlantEvent),
       }));
     }
 
@@ -4839,6 +4900,9 @@ async function handleDriverRequest(request, env) {
       const events = safeArray(await getKvJson(env, PLANT_MANUAL_EVENTS_KEY, []));
       const targetEvent = events.find(event => event.id === eventId);
       if (!targetEvent) return notFound();
+      if (targetEvent.repairSignOff && !hasAdminKey(request,env)) {
+        return corsResponse(JSON.stringify({error:'admin_key_required'}),403);
+      }
       const currentRevision = targetEvent.sharePointContentRevision || targetEvent.correctedAt || targetEvent.createdAt || '';
       const expectedRevision = cleanText(body.expectedEventRevision, 80);
       // Reject an acknowledgement for a stale file while an edit is queued.

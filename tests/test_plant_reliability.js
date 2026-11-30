@@ -37,12 +37,14 @@ function form(values) {
 function fixture() {
   const a={id:'plant-a',displayName:'Synthetic A',plantNumber:'A'},b={id:'plant-b',displayName:'Synthetic B',plantNumber:'B'};
   const state={role:'tony',mode:'worker',workerOnline:true,assets:[a,b],selectedId:a.id,record:{asset:a,history:[],filterParts:[]},historyByAsset:{},filterParts:{},reviewByAsset:{},reviewItems:[]};
-  const values={date:'2026-10-17',hours:'123',serviceType:'Repair',workDone:'Synthetic repair draft',anomalies:'Synthetic note',nextDueDate:'',nextDueHours:'',nextServiceIntervalHours:'500',createdBy:'Tony',torqueNm:''};
+  const values={date:'2026-10-17',hours:'123',serviceType:'Repair',workDone:'Synthetic repair draft',anomalies:'Synthetic note',nextDueDate:'',nextDueHours:'',nextServiceIntervalHours:'500',createdBy:'Tony',torqueNm:'',repairSigner:'Tony',repairDefect:'Broken switch',repairCheck:'Used the replacement switch to verify operation',repairConfirmed:'on'};
   const identity={displayName:'Edited A',plantNumber:'A',registration:'',machineType:'Fixture',serialNumber:'SYNTHETIC',year:'2020',site:'Test yard'};
   const els={serviceForm:form(values),assetForm:form(identity),identityForm:form(identity),filterEditList:{innerHTML:'draft filter'},syncState:{textContent:''}};
   const messages=[],requests=[],events=[],loads=[],busy=[];
   const ctx={state,els,plantDataGeneration:0,plantRecordGeneration:0,plantDirtyForms:new Set(),console,
-    localStorage:{setItem(){}},FormData:class {constructor(f){this.form=f}get(name){return this.form.fields[name]?.value||''}},
+    localStorage:{setItem(){}},FormData:class {constructor(f){this.form=f}get(name){return this.form.fields[name]?.value||''}has(name){return !!this.get(name)}},
+    plantRepairToken:()=> 'fixture-authorised-device',plantRepairStrokes:[[[120,500],[400,230],[620,490]]],
+    plantRepairAssetId:'plant-a',structuredClone,clearPlantRepairSignature(){},refreshPlantRepairForm(){},
     api:async(url,opts)=>{requests.push({url,opts});return {}},toast:m=>messages.push(m),setBusy:v=>busy.push(v),renderAll(){},renderAssetList(){},
     loadRecord:async id=>{loads.push(id);state.record=id?{asset:state.assets.find(a=>a.id===id),history:[],filterParts:[]}:null},
     loadData:async()=>{},loadSeedState:async()=>({assets:[{id:'seed-old'}],historyByAsset:{},reviewByAsset:{},filterParts:{}}),groupByAsset:()=>({}),

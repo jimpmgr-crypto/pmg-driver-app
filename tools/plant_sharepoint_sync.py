@@ -138,6 +138,12 @@ def request_url(url: str, *, method: str = "GET", body: bytes | None = None) -> 
         "User-Agent": USER_AGENT,
         "Accept": "application/json",
     }
+    if url in (f"{WORKER_URL}/plant/sharepoint-export", f"{WORKER_URL}/plant/evidence-links"):
+        sys.path.insert(0, str(WORKSPACE / "scripts"))
+        from secret_utils import OPERATIONAL_API_SECRETS, secret
+        admin_key = secret(OPERATIONAL_API_SECRETS, "pmg_driver_sync_admin_key", "PMG_DRIVER_SYNC_ADMIN_KEY")
+        if admin_key:
+            headers["X-PMG-Admin-Key"] = admin_key
     if body is not None:
         headers["Content-Type"] = "application/json"
     return urllib.request.Request(url, data=body, headers=headers, method=method)
@@ -290,11 +296,19 @@ def build_markdown(event: dict[str, Any], folder: Path, status: str) -> str:
         "## Tick Sheet",
         "",
     ]
+    if not checks and event.get("repairSignOff"):
+        sign_off = event["repairSignOff"]
+        lines[-2:] = [
+            "## Repair sign-off", "",
+            f"Reported defect: {sign_off['defect']}",
+            f"Check and result: {sign_off['verification']}",
+            f"Signed by {sign_off['signer']} using the authorised phone.", "",
+        ]
     if checks:
         lines.extend(["| Item | Status | Note |", "|---|---|---|"])
         for row in checks:
             lines.append(f"| {row['item']} | {row['status']} | {row['note']} |")
-    else:
+    elif not event.get("repairSignOff"):
         lines.append("- No tick sheet rows recorded.")
 
     lines.extend(["", "## Filters / Parts", ""])
@@ -321,8 +335,22 @@ def build_markdown(event: dict[str, Any], folder: Path, status: str) -> str:
     return "\n".join(lines)
 
 
-def write_html_summary(folder: Path, markdown_text: str) -> None:
+def write_html_summary(folder: Path, markdown_text: str, event: dict[str, Any]) -> None:
     body = html.escape(markdown_text)
+    signature = ""
+    sign_off = event.get("repairSignOff")
+    if sign_off:
+        strokes = sign_off.get("strokes")
+        if not isinstance(strokes, list) or not strokes:
+            raise evidence_tools().EvidenceMismatch("signed_repair_export_requires_authorised_signature")
+        paths = []
+        for stroke in strokes:
+            points = " ".join(f"{int(x)},{int(y)}" for x, y in stroke)
+            paths.append(f'<polyline points="{points}" />')
+        signature = ('<h2>Drawn signature</h2><svg viewBox="0 0 1000 1000" preserveAspectRatio="none" '
+                     'width="310" height="110" fill="none" stroke="#17261f" stroke-width="8" '
+                     'stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Drawn signature">'
+                     + "".join(paths) + '</svg>')
     html_text = (
         "<!doctype html><html><head><meta charset=\"utf-8\">"
         "<title>PMG Plant Service Evidence</title>"
@@ -341,6 +369,8 @@ def stage_event(event, root, state, *, force, dry_run, write_opencore=True):
     event_id, asset_id = str(event.get("id") or ""), str(event.get("assetId") or "")
     if not event_id or not asset_id or not tools.event_revision(event):
         raise tools.EvidenceMismatch("missing_event_asset_or_revision")
+    if event.get("repairSignOff") and not event["repairSignOff"].get("strokes"):
+        raise tools.EvidenceMismatch("signed_repair_export_requires_authorised_signature")
     old = state["staged_events"].get(event_id)
     fingerprint = tools.source_fingerprint(event)
     old_record = None
@@ -362,7 +392,7 @@ def stage_event(event, root, state, *, force, dry_run, write_opencore=True):
     write_csv(folder / "filters-parts.csv", ["type", "code", "notes"], filters)
     markdown = build_markdown(event, folder, "staged")
     atomic_write_text(folder / "plant-service-summary.md", markdown)
-    write_html_summary(folder, markdown)
+    write_html_summary(folder, markdown, event)
     fact = {"event": "plant_service_sharepoint_stage", "updated_at": now_utc(), "status": "staged",
             "event_id": event_id, "date": event_date(event), "asset_id": asset_id,
             "plant_number": event.get("plantNumber") or "", "category": event.get("category") or "",
