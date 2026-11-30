@@ -1238,7 +1238,7 @@
     const plantRetryScopes = new Set();
     const plantDirtyForms = new Set();
     const plantNewWriteIntents = new Map();
-    const PLANT_BUILD_ID = '20261130-name-repair-signing';
+    const PLANT_BUILD_ID = '20261130-name-repair-signing-r2';
 
     document.addEventListener('DOMContentLoaded', () => {
       [
@@ -1298,7 +1298,7 @@
       els.plantReloadUpdate.addEventListener('click', reloadPlantUpdate);
       window.selectPlantAsset = selectAsset;
 
-      serviceField('date').value = new Date().toISOString().slice(0, 10);
+      serviceField('date').value = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London'}).format(new Date());
       updateUsageModeForAsset(null);
       serviceField('nextServiceIntervalHours').value = String(DEFAULT_SERVICE_INTERVAL_HOURS);
       serviceField('nextDueDate').dataset.auto = 'true';
@@ -1381,6 +1381,7 @@
     function refreshPlantRepairForm() {
       const repair = categoryForServiceType(serviceField('serviceType').value) === 'repair';
       els.serviceForm.classList.toggle('repair-mode',repair);
+      serviceField('date').max = repair ? new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London'}).format(new Date()) : '';
       document.getElementById('plantRepairSigning').hidden = !repair;
       document.getElementById('plantDefectField').hidden = !repair;
       document.getElementById('plantServiceSave').textContent = repair ? 'Save repair sign-off' : 'Save service entry';
@@ -1404,9 +1405,9 @@
         pad.dispatchEvent(new Event('input',{bubbles:true}));
       }
       pad.addEventListener('pointerdown',event => {
-        if (plantRepairPointer !== null || plantRepairStrokes.length >= 40 || event.button !== 0 ||
-            els.serviceForm.dataset.saving === 'true') return;
+        if (plantRepairPointer !== null || event.button !== 0 || els.serviceForm.dataset.saving === 'true') return;
         if (plantRepairAssetId !== state.selectedId) clearPlantRepairSignature();
+        if (plantRepairStrokes.length >= 40 || plantRepairStrokes.reduce((count,stroke) => count+stroke.length,0) >= 1200) return;
         plantRepairAssetId = state.selectedId;
         plantRepairPointer = event.pointerId;
         pad.setPointerCapture(event.pointerId);
@@ -1431,6 +1432,14 @@
       });
       for (const type of ['pointerup','pointercancel','lostpointercapture']) {
         pad.addEventListener(type,event => { if (event.pointerId === plantRepairPointer) plantRepairPointer = null; });
+      }
+      for (const type of ['input','change']) {
+        els.serviceForm.addEventListener(type,event => {
+          if (!plantRepairStrokes.length || event.target === pad || event.target === serviceField('repairConfirmed')) return;
+          clearPlantRepairSignature();
+          serviceField('repairConfirmed').checked = false;
+          toast('Details changed. Check them and sign again.');
+        });
       }
       document.getElementById('plantClearRepairSignature').addEventListener('click',() => {
         if (els.serviceForm.dataset.saving === 'true') return;
@@ -1833,6 +1842,10 @@
 
     async function loadRecord(assetId) {
       const generation = ++plantRecordGeneration;
+      if (plantRepairAssetId && plantRepairAssetId !== assetId) {
+        clearPlantRepairSignature();
+        serviceField('repairConfirmed').checked = false;
+      }
       state.selectedId = assetId || '';
       state.record = null;
       try { localStorage.setItem('pmgPlantSelected', state.selectedId); } catch {}
@@ -2530,7 +2543,9 @@
       const torqueCheckRequired = serviceTypeNeedsTorque(serviceType);
       const category = categoryForServiceType(serviceType);
       if (category === 'repair') {
-        if (plantRepairAssetId !== assetId || !plantRepairStrokes.some(stroke => stroke.length >= 3)) {
+        const hasSignature = plantRepairStrokes.some(stroke => stroke.length >= 3 && stroke.some(([x,y]) =>
+          Math.abs(x-stroke[0][0]) >= 12 || Math.abs(y-stroke[0][1]) >= 12));
+        if (plantRepairAssetId !== assetId || !hasSignature) {
           return toast('Sign with your finger for this plant item before saving.');
         }
       }
@@ -2568,7 +2583,7 @@
       if (category === 'repair') {
         Object.assign(payload,{
           nextDueDate:'',nextDueHours:'',nextDueMileage:'',nextServiceIntervalHours:'',nextServiceIntervalMiles:'',
-          checklist:[],filterParts:[],
+          anomalies:'',checklist:[],filterParts:[],
           repairSignOff:{
             signer:form.get('repairSigner'),defect:form.get('repairDefect'),verification:form.get('repairCheck'),
             confirmed:form.has('repairConfirmed'),strokes:structuredClone(plantRepairStrokes)
@@ -2600,7 +2615,6 @@
           serviceField('repairSigner').value = '';
           serviceField('repairConfirmed').checked = false;
           clearPlantRepairSignature();
-          refreshPlantRepairForm();
         }
         serviceField('torqueNm').value = '625';
         serviceField('nextDueDate').dataset.auto = 'true';
@@ -2619,6 +2633,7 @@
           : (error.message || 'Save could not be confirmed. Keep the form and check history before retrying.'));
       } finally {
         finishSave();
+        refreshPlantRepairForm();
       }
     }
 

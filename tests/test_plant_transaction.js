@@ -34,6 +34,19 @@ test('happy path atomically saves actual append function event and receipt',asyn
   const {handlePlantTransaction}=await modulePromise,f=setup(),key=id();const reply=await handlePlantTransaction(f.ctx,f.env,request(body(key)),f.execute);const result=await reply.json();
   assert.equal(result.requestId,key);assert.equal(result.ok,true);assert.equal(JSON.parse(f.values.get(eventKey)).length,1);assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM plant_receipts').get().n,1);f.db.close();
 });
+test('append preserves a pending signed repair beyond the ordinary history window',async()=>{
+  const {handlePlantTransaction}=await modulePromise,f=setup();
+  try {
+    const pending={id:'old-signed',assetId:'plant-a',repairSignOff:{signer:'Tony'},sharePointWriteState:'queued_for_sharepoint_evidence'};
+    const history=Array.from({length:2000},(_,i)=>({id:'old-'+i,assetId:'plant-a',sharePointWriteState:'linked'}));
+    f.values.set(eventKey,JSON.stringify([pending,...history]));
+    assert.equal((await handlePlantTransaction(f.ctx,f.env,request(body(id())),f.execute)).status,200);
+    const stored=JSON.parse(f.db.prepare('SELECT value FROM plant_documents WHERE key=?').get(eventKey).value);
+    assert.equal(stored.find(event=>event.id===pending.id).repairSignOff.signer,'Tony');
+    assert.equal(stored.at(-1).id,'server-event-1');
+    assert.equal(stored.length,2001);
+  } finally {f.db.close()}
+});
 test('response loss and coordinator restart return original receipt without another SharePoint event',async()=>{
   const {handlePlantTransaction}=await modulePromise,dir=fs.mkdtempSync(path.join(os.tmpdir(),'plant-receipt-')),file=path.join(dir,'db.sqlite'),f=setup(file),key=id();
   const original=await (await handlePlantTransaction(f.ctx,f.env,request(body(key)),f.execute)).text();f.db.close();

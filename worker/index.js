@@ -13,7 +13,7 @@ function collectedConcreteQuote(material, quantity, unit) {
 }
 // END GENERATED PMG_YARD_PRICES:COLLECTED_CONCRETE
 const API_KEY = 'pmg2026driver';
-const WORKER_BUILD_ID = '20261130-name-repair-signing';
+const WORKER_BUILD_ID = '20261130-name-repair-signing-r2';
 const WORKER_RUNTIME_PATCH_ID = '20261021-distinct-trip-pricing-r1';
 const DRIVER_API_CONTRACT = 'pmg-driver-api-v2';
 const HT_BASE = 'https://httms.azurewebsites.net';
@@ -2118,9 +2118,12 @@ function signedPlantRepair(body) {
 }
 
 async function appendPlantEvent(env, event) {
-  const events = await getKvJson(env, PLANT_MANUAL_EVENTS_KEY, []);
-  const next = [...safeArray(events), event].slice(-2000);
-  await putKvJson(env, PLANT_MANUAL_EVENTS_KEY, next);
+  const events = safeArray(await getKvJson(env, PLANT_MANUAL_EVENTS_KEY, []));
+  // A queued signature must survive until its evidence copy is filed.
+  const firstRecentIndex = events.length - 1999;
+  const retained = events.filter((entry,index) => index >= firstRecentIndex ||
+    (entry?.repairSignOff && entry.sharePointWriteState !== 'linked'));
+  await putKvJson(env, PLANT_MANUAL_EVENTS_KEY, [...retained,event]);
 }
 
 // ── Haultech token auto-refresh via Microsoft ROPC refresh_token flow ────────
@@ -4722,6 +4725,8 @@ async function handleDriverRequest(request, env) {
       let repairSignOff;
       if (Object.hasOwn(body,'repairSignOff')) {
         if (category !== 'repair') return corsResponse(JSON.stringify({error:'Signed repairs must use the Repair category.'}),400);
+        const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London'}).format(new Date());
+        if (date > today) return corsResponse(JSON.stringify({error:'Enter the date the repair was carried out.'}),400);
         repairSignOff = signedPlantRepair(body);
         if (!repairSignOff) {
           return corsResponse(JSON.stringify({error:'Enter the defect, work and check, choose your name and sign.'}),400);
