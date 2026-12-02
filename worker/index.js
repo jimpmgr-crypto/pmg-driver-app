@@ -13,7 +13,7 @@ function collectedConcreteQuote(material, quantity, unit) {
 }
 // END GENERATED PMG_YARD_PRICES:COLLECTED_CONCRETE
 const API_KEY = 'pmg2026driver';
-const WORKER_BUILD_ID = '20261130-name-repair-signing-r2';
+const WORKER_BUILD_ID = '20261202-simon-concrete-r1';
 const WORKER_RUNTIME_PATCH_ID = '20261021-distinct-trip-pricing-r1';
 const DRIVER_API_CONTRACT = 'pmg-driver-api-v2';
 const HT_BASE = 'https://httms.azurewebsites.net';
@@ -395,7 +395,8 @@ async function priceRecordedConcretePour(job, quantity, env, concreteType, timin
     const previous=await env.PMG_DATA.get(key,'json');
     const current=Number(job.quotedPrice||job.totalPrice||0);
     let baseAmount;
-    if(previous && previous.totalExVat===current && previous.pricingVersion==='6 October 2026' && previous.quantity===Number(quantity) && previous.concreteType===concreteType) baseAmount=previous.baseAmount;
+    const pricingVersion = jobCustomerId(job)===CUSTOMER_CONCRETE_AGREEMENT.customerId ? CUSTOMER_CONCRETE_AGREEMENT.version : '6 October 2026';
+    if(previous && previous.totalExVat===current && previous.pricingVersion===pricingVersion && previous.quantity===Number(quantity) && previous.concreteType===concreteType) baseAmount=previous.baseAmount;
     else {
       const body=completionPricingBody(job);
       if(concreteType) body.concreteType=concreteType;
@@ -410,13 +411,42 @@ async function priceRecordedConcretePour(job, quantity, env, concreteType, timin
     }
     const extraMinutes=Math.max(0,timing.minutes-45);
     const totalExVat=Math.round((baseAmount+extraMinutes)*100)/100;
-    const receipt={schema:'pmg.concrete-pour-price.v1',jobId:job.id,pricingVersion:'6 October 2026',quantity:Number(quantity),concreteType,pourMinutes:timing.minutes,includedMinutes:45,extraMinutes,ratePerMinute:1,extraExVat:extraMinutes,baseAmount,totalExVat,source:timing.source,status:'write_pending',observedAt:new Date().toISOString()};
+    const receipt={schema:'pmg.concrete-pour-price.v1',jobId:job.id,pricingVersion,quantity:Number(quantity),concreteType,pourMinutes:timing.minutes,includedMinutes:45,extraMinutes,ratePerMinute:1,extraExVat:extraMinutes,baseAmount,totalExVat,source:timing.source,status:'write_pending',observedAt:new Date().toISOString()};
     await env.PMG_DATA.put(key,JSON.stringify(receipt));
     return {job:{...job,quotedPrice:totalExVat,totalPrice:totalExVat,useQuotedPrice:true,trafficNotes:setConcreteWaitingChargeNote(job.trafficNotes,extraMinutes,extraMinutes)},changed:current!==totalExVat,quotedPrice:totalExVat,basis:'concrete_pour_time',pourReceipt:receipt};
   } catch {return unchanged('pour_time_evidence_unavailable');}
 }
 
+// BEGIN CUSTOMER CONCRETE AGREEMENT (generated from the canonical agreed-rate.json)
+const CUSTOMER_CONCRETE_AGREEMENT = {"customerId":"b4482d71-a8ac-4648-8ae1-ced8074f0972","ratePerM3":125,"effectiveFrom":"2026-12-01","version":"2026-12-01-simon-all-concrete","evidence":"/Users/bill/Documents/pricing work/haultech-rules-september-2026/simon-ward-pilling/agreed-rate.json","sourceSha256":"2468d7bad794b8d7c81370c3b524780f94d9de2e1b754d918afe66cf5be4195f"};
+function customerConcreteAgreementPrice(body, quantity) {
+  const rule = CUSTOMER_CONCRETE_AGREEMENT;
+  if (body.customerId !== rule.customerId) return null;
+  const material = String(body.material || body.goodsDescription || '');
+  if (/aggregate|crush|6f2|lego|block|rubble|muck|spoil/i.test(material) || !/\b(?:concrete|ST\s*\d+|C\s*\d+|RC\s*\d+|GEN\s*\d+)\b/i.test(material)) return null;
+  const hold = reason => ({quotedPrice:0,useQuotedPrice:false,note:reason,agreementReview:true});
+  const date = String(body.date || body.deliveryDate || '').slice(0,10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < rule.effectiveFrom) return hold('customer_concrete_date_review');
+  const q = Number(quantity);
+  if (!Number.isFinite(q) || q <= 0 || !['m3','m³','cube','cubes'].includes(String(body.unit || '').toLowerCase())) return hold('customer_concrete_quantity_review');
+  const notes = [body.notes,body.driverNotes,body.accountNotes,body.trafficNotes,body.paymentStatus].join(' ').replace(/\bnot[\s_]+paid\b|\bunpaid\b/ig,'');
+  if (/\b(paid|cash|free|negotiated|agreed|fixed price|manual price|no charge)\b|ring for amount|priced by richard/i.test(notes)) return hold('customer_concrete_manual_or_paid_review');
+  if (body.specialAccess === true) return hold('customer_concrete_access_review');
+  if (!['recycled','quarried'].includes(inferConcreteType(body))) return hold('customer_concrete_source_required');
+  const time = resolveConcretePourTime(body);
+  if (time.review) return hold(time.reason);
+  const legacy = Number(body.chargeableWaitingMinutes || 0);
+  if (!Number.isFinite(legacy) || legacy < 0 || legacy > 600 || (time.minutes !== null && legacy > 0)) return hold('customer_concrete_waiting_review');
+  const extra = time.minutes === null ? legacy : Math.max(0,time.minutes-45);
+  // Fixed customer rate per actual m3; no generic band, route discount or small-load multiplier.
+  const amount = Math.round((q*rule.ratePerM3+extra)*100)/100;
+  return {quotedPrice:amount,useQuotedPrice:true,waitingChargeNote:concreteWaitingChargeNote(extra,extra),note:'Simon Ward concrete at £125/m³ ex VAT',agreementEvidence:{version:rule.version,ratePerM3:rule.ratePerM3,quantity:q,baseAmount:Math.round(q*rule.ratePerM3*100)/100,waiting:extra,source:rule.evidence,sha256:rule.sourceSha256}};
+}
+// END CUSTOMER CONCRETE AGREEMENT
+
 async function concreteDeliveryPrice(body, quantity, concreteType, basePrice, { requirePostcode = false, env = null } = {}) {
+  const agreement = customerConcreteAgreementPrice(body, quantity);
+  if (agreement) return agreement;
   const pourTime = resolveConcretePourTime(body);
   if (pourTime.review) return {quotedPrice:0,useQuotedPrice:false,note:pourTime.reason};
   let delivery = normaliseStructuredAddress(body, 'delivery', body.to);
@@ -752,6 +782,8 @@ function driverAddedQuantityAndUnit(body, material = '') {
 }
 
 async function driverAddedConcreteAutoPrice(body, quantity, env = null) {
+  const agreement = customerConcreteAgreementPrice(body, quantity);
+  if (agreement) return agreement;
   const collected = collectedConcreteQuote(body.material || body.goodsDescription, quantity, body.unit);
   if (collected) return collected.error ? {quotedPrice:0,useQuotedPrice:false,note:''} : {quotedPrice:collected.amount,useQuotedPrice:true,note:''};
   const material = cleanText(body.material || body.goodsDescription, 240).toLowerCase();
@@ -1036,7 +1068,7 @@ async function buildDriverAddedHaultechPayload(env, body) {
   const toText = to || customerName;
   const weightText = weight ? `${weight}${unit}` : '';
   const goodsDescription = normaliseDriverAddedMaterialLabel(material);
-  const pricing = await driverAddedQuotedPrice(body, driverName, weight, unit, ref, env);
+  const pricing = await driverAddedQuotedPrice({...body, customerId:customerLookup.customer.id, date, unit, paymentStatus:a1PaymentStatus}, driverName, weight, unit, ref, env);
   const accountParts = [];
   const trafficParts = [];
   const sourceNote = driverAddedSourceNote({ driverName, vehicle, weightText, fromText, toText });
@@ -2778,6 +2810,8 @@ function completionPricingBody(job) {
     deliveryPostcode,
   ].map(value => cleanText(value, 240)).filter(Boolean);
   return {
+    customerId: jobCustomerId(job),
+    date: String(job.deliveryDate || job.collectionDate || "").slice(0,10),
     material: jobGoodsDescription(job),
     goodsDescription: jobGoodsDescription(job),
     notes: job?.trafficNotes || job?.trafficnotes || '',
@@ -3229,6 +3263,21 @@ async function completionAutoPrice(job, quantity, env = null, driverConcreteType
   if (AGREED_COMPLETION_POLICY.manual_job_holds?.[String(job.jobId)]) return {job,changed:false,reviewRequired:true,reason:'manual_job_hold'};
   if (!Number.isFinite(qty) || qty <= 0 || jobHasExistingPrice(job)) {
     return { job, changed: false, reason: jobHasExistingPrice(job) ? 'existing_price' : 'bad_quantity' };
+  }
+
+  const agreementBody = completionPricingBody(job);
+  if (normaliseConcreteType(driverConcreteType)) agreementBody.concreteType = driverConcreteType;
+  const agreement = customerConcreteAgreementPrice(agreementBody, qty);
+  if (agreement) {
+    if (!agreement.useQuotedPrice) return {job,changed:false,reviewRequired:true,reason:agreement.note};
+    if (!job.active || job.cancelled || !job.id || !env || !Array.isArray(job.consignments) || job.consignments.length!==1 || job.consignments.some(c=>c.invoicedCount!==0 || c.invoiceExportCount!==0)) return {job,changed:false,reviewRequired:true,reason:'customer_concrete_invoice_or_inactive_hold'};
+    try {
+      const response = await htFetch(env, `/api/Invoice/GetOldInvoices?jobId=${encodeURIComponent(job.id)}`);
+      if (!response.ok) throw new Error('history unavailable');
+      const history = await response.json();
+      if (!Array.isArray(history) || history.length) return {job,changed:false,reviewRequired:true,reason:'customer_concrete_invoice_history_hold'};
+    } catch {return {job,changed:false,reviewRequired:true,reason:'customer_concrete_invoice_history_unavailable'};}
+    return {job:{...job,quotedPrice:agreement.quotedPrice,totalPrice:agreement.quotedPrice,useQuotedPrice:true,trafficNotes:setConcreteWaitingChargeNote(job.trafficNotes,agreement.agreementEvidence.waiting,agreement.agreementEvidence.waiting)},changed:true,quotedPrice:agreement.quotedPrice,basis:'customer_concrete_agreement',pricingEvidence:agreement.agreementEvidence};
   }
 
   if (COLLECTED_CONCRETE_RATES[firstConsignment(job)?.goodsDescription] !== undefined) {

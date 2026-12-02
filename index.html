@@ -1691,7 +1691,7 @@ const SAVED_ADDRESSES = [{
 }];
 
 const WALKAROUND_VISIBLE_AFTER = '2026-06-03T20:00:00+01:00';
-const APP_BUILD_ID = '20261124-driver-trip-receipts-r2';
+const APP_BUILD_ID = '20261202-simon-concrete-r1';
 const APP_VERSION_URL = '/app-version.json';
 const APP_UPDATE_CHECK_MS = 60 * 1000;
 const WALKAROUND_DRAFT_KEY = 'pmg_walkaround_draft_v1';
@@ -7118,6 +7118,13 @@ function updateCollectedConcretePreview() {
   let hint = $('collected-concrete-preview');
   if (!hint) { hint = document.createElement('div'); hint.id = 'collected-concrete-preview'; $('f-qty').parentElement.appendChild(hint); }
   const q = collectedConcreteQuote($('f-material').value.trim(), $('f-qty').value, $('f-unit').value);
+  const selectedId = $('f-customer-id')?.value;
+  const date = todayISO();
+  if (q && !q.error && selectedId === 'b4482d71-a8ac-4648-8ae1-ced8074f0972' && date >= '2026-12-01') {
+    const agreed = Math.round(Number($('f-qty').value)*125*100)/100;
+    hint.textContent = `Simon Ward agreement: £${agreed.toFixed(2)} ex VAT at £125/m³. Separately recorded waiting and manual prices are checked on save.`;
+    return;
+  }
   hint.textContent = q ? (q.error || `Collected: £${q.amount.toFixed(2)} ex VAT (£${(q.amount*1.2).toFixed(2)} inc VAT). Minimum 0.5 m³.`) : '';
 }
 
@@ -7229,6 +7236,7 @@ function renderCustomerDropdown(matches) {
     item.addEventListener('click', () => {
       $('f-customer').value = item.dataset.name;
       $('f-customer-id').value = item.dataset.id;
+      updateCollectedConcretePreview();
       updateA1PaymentFields();
       dd.classList.add('hidden');
     });
@@ -7267,6 +7275,7 @@ document.querySelectorAll('input[name="f-payment-status"]').forEach(input => {
 $('f-customer').addEventListener('input', (e) => {
   clearTimeout(customerSearchTimeout);
   $('f-customer-id').value = '';
+  updateCollectedConcretePreview();
   updateA1PaymentFields();
   const q = e.target.value.trim();
   if (q.length < 2) { $('customer-dropdown').classList.add('hidden'); return; }
